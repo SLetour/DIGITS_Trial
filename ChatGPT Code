@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>MediaPipe Hands – Real-Time Measurement</title>
+  <style>
+    body { font-family: Arial; background: #111; color: #fff; }
+    canvas, video { border: 1px solid #444; }
+    .controls { margin-top: 10px; }
+    button, select, input { margin: 5px; }
+  </style>
+</head>
+<body>
+
+<h2>MediaPipe Hands – Fingertip Distance Measurement</h2>
+
+<video id="video" autoplay playsinline></video>
+<canvas id="canvas"></canvas>
+
+<div class="controls">
+  <label>Resolution:</label>
+  <select id="resolution">
+    <option value="640x480">640×480</option>
+    <option value="1280x720">1280×720</option>
+    <option value="1920x1080">1920×1080</option>
+  </select>
+
+  <br>
+
+  <label>Calibration distance (cm):</label>
+  <input type="number" id="calibrationValue" value="5" step="0.1">
+  <button id="calibrateBtn">Calibrate (Index MCP → Tip)</button>
+
+  <br>
+
+  <input type="file" id="imageUpload" accept="image/*">
+  <button id="exportCSV">Export CSV</button>
+</div>
+
+<p id="output">Waiting for hand…</p>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+<script>
+const video = document.getElementById("video");
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+const output = document.getElementById("output");
+
+let scaleFactor = null;
+let lastLandmarks = null;
+let measurements = [];
+
+const FINGER_A = 8;   // Index tip
+const FINGER_B = 12;  // Middle tip
+
+const hands = new Hands({
+  locateFile: file => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+});
+
+hands.setOptions({
+  maxNumHands: 1,
+  modelComplexity: 1,
+  minDetectionConfidence: 0.7,
+  minTrackingConfidence: 0.7
+});
+
+hands.onResults(results => {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(results.image, 0, 0, canvas.width, canvas.height);
+
+  if (!results.multiHandLandmarks) {
+    output.innerText = "No hand detected";
+    return;
+  }
+
+  const lm = results.multiHandLandmarks[0];
+  lastLandmarks = lm;
+
+  drawConnectors(ctx, lm, HAND_CONNECTIONS, { color: "#0f0" });
+  drawLandmarks(ctx, lm, { color: "#f00", radius: 4 });
+
+  if (!scaleFactor) {
+    output.innerText = "Calibrate to get real-world distances";
+    return;
+  }
+
+  const rawDist = distance2D(lm[FINGER_A], lm[FINGER_B]);
+  const realDist = rawDist * scaleFactor;
+
+  output.innerText = `Index–Middle distance: ${realDist.toFixed(2)} cm`;
+
+  drawDistanceLabel(lm[FINGER_A], lm[FINGER_B], realDist);
+
+  measurements.push({
+    time: new Date().toISOString(),
+    fingerA: FINGER_A,
+    fingerB: FINGER_B,
+    distance_cm: realDist.toFixed(2)
+  });
+});
+
+function distance2D(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+function drawDistanceLabel(a, b, distance) {
+  const x = ((a.x + b.x) / 2) * canvas.width;
+  const y = ((a.y + b.y) / 2) * canvas.height;
+
+  ctx.fillStyle = "yellow";
+  ctx.font = "18px Arial";
+  ctx.fillText(`${distance.toFixed(2)} cm`, x + 5, y - 5);
+}
+
+// Calibration
+document.getElementById("calibrateBtn").onclick = () => {
+  if (!lastLandmarks) return alert("No hand detected");
+
+  const realDist = parseFloat(document.getElementById("calibrationValue").value);
+  const pixelDist = distance2D(lastLandmarks[5], lastLandmarks[8]);
+
+  scaleFactor = realDist / pixelDist;
+  measurements.length = 0;
+
+  alert("Calibration complete");
+};
+
+// CSV export
+document.getElementById("exportCSV").onclick = () => {
+  if (!measurements.length) return alert("No data to export");
+
+  let csv = "timestamp,fingerA,fingerB,distance_cm\n";
+  measurements.forEach(m => {
+    csv += `${m.time},${m.fingerA},${m.fingerB},${m.distance_cm}\n`;
+  });
+
+  const blob = new Blob([csv], { type: "text/csv" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "finger_measurements.csv";
+  a.click();
+  URL.revokeObjectURL(url);
+};
+
+// Camera handling
+let camera;
+async function startCamera(width, height) {
+  if (camera) camera.stop();
+
+  canvas.width = width;
+  canvas.height = height;
+  video.width = width;
+  video.height = height;
+
+  camera = new Camera(video, {
+    width,
+    height,
+    onFrame: async () => await hands.send({ image: video })
+  });
+  camera.start();
+}
+
+document.getElementById("resolution").onchange = e => {
+  const [w, h] = e.target.value.split("x").map(Number);
+  startCamera(w, h);
+};
+
+// Image upload
+document.getElementById("imageUpload").onchange = e => {
+  const img = new Image();
+  img.onload = async () => {
+    canvas.width = img.width;
+    canvas.height = img.height;
+    ctx.drawImage(img, 0, 0);
+    await hands.send({ image: img });
+  };
+  img.src = URL.createObjectURL(e.target.files[0]);
+};
+
+// Start camera
+startCamera(640, 480);
+</script>
+
+</body>
+</html>
